@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, notInArray, sql, ne } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   DEFAULT_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS,
@@ -66,6 +66,7 @@ import { isAutomaticRecoverySuppressedByPauseHold } from "./pause-hold-guard.js"
 const EXECUTION_PATH_HEARTBEAT_RUN_STATUSES = ["queued", "running", "scheduled_retry"] as const;
 const UNSUCCESSFUL_HEARTBEAT_RUN_TERMINAL_STATUSES = ["failed", "cancelled", "timed_out"] as const;
 export const ACTIVE_RUN_OUTPUT_SUSPICION_THRESHOLD_MS = 60 * 60 * 1000;
+const ORPHANED_LOCK_TIMEOUT_MS = ACTIVE_RUN_OUTPUT_SUSPICION_THRESHOLD_MS;
 export const ACTIVE_RUN_OUTPUT_CRITICAL_THRESHOLD_MS = 4 * 60 * 60 * 1000;
 export const ACTIVE_RUN_OUTPUT_CONTINUE_REARM_MS = 30 * 60 * 1000;
 const ACTIVE_RUN_OUTPUT_EVIDENCE_TAIL_BYTES = 8 * 1024;
@@ -195,6 +196,7 @@ const NON_RETRYABLE_CONTINUATION_ERROR_CODES = new Set<string>([
 const CONTINUATION_RECOVERY_TRANSIENT_MAX_ATTEMPTS = 3;
 const CONTINUATION_RECOVERY_DEFAULT_MAX_ATTEMPTS = 1;
 const CONTINUATION_RECOVERY_TRANSIENT_BASE_BACKOFF_MS = 60_000;
+const DEFAULT_MAX_STRANDED_RECOVERY_ATTEMPTS = 2;
 
 type ContinuationRetryClassification = {
   kind: "transient_infra" | "non_retryable" | "default";
@@ -1684,6 +1686,43 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
       }
     }
 
+    // Time-based fallback for orphaned locks without detectable process
+    // Covers: non-sessioned adapters, lost PIDs, and runs without process metadata
+    if (processCheck.outcome === "skipped_non_local_adapter" || processCheck.outcome === "no_process_metadata") {
+      // Use the earlier of processStartedAt or startedAt as the run age baseline
+      const runStartedAt = input.run.processStartedAt ?? input.run.startedAt ?? input.run.createdAt;
+      if (runStartedAt) {
+        const runAgeMs = input.now.getTime() - runStartedAt.getTime();
+        if (runAgeMs >= ORPHANED_LOCK_TIMEOUT_MS) {
+          // Check if agent has another live run (besides this one) or agent is idle — strong signal run is orphaned
+          const otherRunningRun = await db
+            .select({ id: heartbeatRuns.id })
+            .from(heartbeatRuns)
+            .where(
+              and(
+                eq(heartbeatRuns.agentId, runningAgent.id),
+                eq(heartbeatRuns.status, "running"),
+                ne(heartbeatRuns.id, input.run.id),
+              ),
+            )
+            .limit(1)
+            .then((rows) => rows[0] ?? null);
+          const hasOtherActiveRun = otherRunningRun !== null;
+          const agentIsIdle = runningAgent.status === "idle";
+          if (hasOtherActiveRun || agentIsIdle) {
+            return finalizeOrphanedRun({
+              run: input.run,
+              runningAgent,
+              sourceIssue,
+              existingEvaluation: existing,
+              now: input.now,
+            });
+          }
+        }
+      }
+    }
+
+
     const prefix = await getCompanyIssuePrefix(input.run.companyId);
     const evidence = await collectStaleRunEvidence({
       run: input.run,
@@ -1850,6 +1889,45 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
     }
 
     return result;
+  }
+
+  async function cleanupStaleWakeupClaims(opts?: { companyId?: string }) {
+    const now = new Date();
+    const staleClaims = await db
+      .select({
+        wakeup: agentWakeupRequests,
+        runStatus: heartbeatRuns.status,
+      })
+      .from(agentWakeupRequests)
+      .innerJoin(heartbeatRuns, eq(agentWakeupRequests.runId, heartbeatRuns.id))
+      .where(
+        and(
+          opts?.companyId ? eq(agentWakeupRequests.companyId, opts.companyId) : undefined,
+          eq(agentWakeupRequests.status, 'claimed'),
+          inArray(heartbeatRuns.status, ['failed', 'done', 'cancelled']),
+        ),
+      )
+      .limit(100);
+
+    const released = [];
+    for (const row of staleClaims) {
+      await db
+        .update(agentWakeupRequests)
+        .set({
+          status: 'failed',
+          finishedAt: now,
+          runId: null,
+          error: `Stale claim released: terminal run ${row.wakeup.runId} has status "${row.runStatus}"`,
+          updatedAt: now,
+        })
+        .where(eq(agentWakeupRequests.id, row.wakeup.id));
+      released.push(row.wakeup.id);
+    }
+
+    return {
+      scanned: staleClaims.length,
+      released: released.length,
+    };
   }
 
   async function recordWatchdogDecision(input: {
@@ -2324,7 +2402,7 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
           reason: "no_invokable_recovery_owner",
         },
       monitorPolicy: null,
-      maxAttempts: null,
+      maxAttempts: DEFAULT_MAX_STRANDED_RECOVERY_ATTEMPTS,
       lastAttemptAt: now,
     });
 
@@ -2337,6 +2415,7 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
     latestRun: LatestIssueRun;
     recoveryCause: StrandedRecoveryCause;
   }) {
+    if (!input.action) return;
     if (input.recoveryCause === "workspace_validation_failed") return;
     if (!input.action.ownerAgentId) return;
     await deps.enqueueWakeup(input.action.ownerAgentId, {
@@ -2391,6 +2470,27 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
       "- Guard: recovery issues do not create nested `stranded_issue_recovery` issues.",
       "",
       "Next action: the current recovery owner should inspect the failed run evidence, restore a live execution path or record the manual resolution, then move this recovery issue out of `blocked`.",
+    ].join("\n");
+  }
+  function buildRecoveryExhaustedComment(input: {
+    issue: typeof issues.$inferSelect;
+    attemptCount: number;
+    maxAttempts: number;
+    recoveryActionId: string | null;
+    prefix: string;
+  }) {
+    const recoveryActionLink = input.recoveryActionId
+      ? `[${input.recoveryActionId}](/${input.prefix}/issues/${input.issue.identifier}#recovery-action)`
+      : "none";
+    return [
+      "Paperclip stopped automatic stranded‑issue recovery after exhausting the retry limit.",
+      "",
+      `- Issue: ${issueUiLink({ identifier: input.issue.identifier, id: input.issue.id }, input.prefix)}`,
+      `- Recovery attempts: ${input.attemptCount} of ${input.maxAttempts}`,
+      `- Recovery action: ${recoveryActionLink}`,
+      "- Cause: repeated stranded‑work detection without a successful live execution path.",
+      "",
+      "Next action: a board operator or the issue’s original assignee must inspect the stuck work, restore a live execution path, or record an intentional manual resolution.",
     ].join("\n");
   }
 
@@ -2500,6 +2600,55 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
       successfulRunHandoffEvidence: input.successfulRunHandoffEvidence,
     });
     const blockerIds = await existingUnresolvedBlockerIssueIds(input.issue.companyId, input.issue.id);
+    // Если recovery action не создана из-за исчерпания лимита попыток
+    if (recoveryAction === null) {
+      const activeRecoveryAction = await recoveryActionsSvc.getActiveForIssue(input.issue.companyId, input.issue.id);
+      const prefix = await getCompanyIssuePrefix(input.issue.companyId);
+      const updated = await issuesSvc.update(input.issue.id, {
+        status: "blocked",
+        blockedByIssueIds: blockerIds,
+        assigneeAgentId: input.issue.assigneeAgentId,
+      });
+      if (!updated) return null;
+      await issuesSvc.addComment(
+        input.issue.id,
+        buildRecoveryExhaustedComment({
+          issue: input.issue,
+          attemptCount: activeRecoveryAction?.attemptCount ?? DEFAULT_MAX_STRANDED_RECOVERY_ATTEMPTS,
+          maxAttempts: activeRecoveryAction?.maxAttempts ?? DEFAULT_MAX_STRANDED_RECOVERY_ATTEMPTS,
+          recoveryActionId: activeRecoveryAction?.id ?? null,
+          prefix,
+        }),
+        {},
+        { authorType: "system" },
+      );
+      await logActivity(db, {
+        companyId: input.issue.companyId,
+        actorType: "system",
+        actorId: "system",
+        agentId: null,
+        runId: null,
+        action: "issue.recovery_exhausted",
+        entityType: "issue",
+        entityId: input.issue.id,
+        details: {
+          identifier: input.issue.identifier,
+          status: "blocked",
+          previousStatus: input.previousStatus,
+          source: "recovery.reconcile_stranded_assigned_issue",
+          recoveryCause,
+          latestRunId: input.latestRun?.id ?? null,
+          latestRunStatus: input.latestRun?.status ?? null,
+          latestRunErrorCode: input.latestRun?.errorCode ?? null,
+          recoveryActionId: activeRecoveryAction?.id ?? null,
+          attemptCount: activeRecoveryAction?.attemptCount ?? null,
+          maxAttempts: activeRecoveryAction?.maxAttempts ?? null,
+          exhausted: true,
+        },
+      });
+      // Не планируем новый wake
+      return updated;
+    }
     const updated = await issuesSvc.update(input.issue.id, {
       status: "blocked",
       blockedByIssueIds: blockerIds,
@@ -3927,6 +4076,7 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
     escalateStrandedAssignedIssue,
     recordWatchdogDecision,
     scanSilentActiveRuns,
+    cleanupStaleWakeupClaims,
     reconcileStrandedAssignedIssues,
     sweepStaleIssueLocks,
     buildIssueGraphLivenessAutoRecoveryPreview,
