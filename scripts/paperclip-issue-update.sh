@@ -33,6 +33,70 @@ require_command() {
   fi
 }
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+api_candidates_lib="$script_dir/../skills/paperclip/scripts/paperclip-api-candidates.sh"
+if [[ ! -f "$api_candidates_lib" ]]; then
+  printf 'Missing Paperclip API candidate helper: %s\n' "$api_candidates_lib" >&2
+  exit 1
+fi
+source "$api_candidates_lib"
+
+request_issue_update() {
+  local issue_id="$1"
+  local payload="$2"
+  local response_file error_file errors_file status_code curl_status api_base url
+  local saw_failure=0
+  response_file="$(mktemp)"
+  error_file="$(mktemp)"
+  errors_file="$(mktemp)"
+
+  while IFS= read -r api_base; do
+    url="${api_base%/}/api/issues/$issue_id"
+    : >"$response_file"
+    : >"$error_file"
+    set +e
+    status_code="$(
+      curl -sS -X PATCH -w '%{http_code}' -o "$response_file" \
+        "$url" \
+        -H "Authorization: Bearer $PAPERCLIP_API_KEY" \
+        -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" \
+        -H 'Content-Type: application/json' \
+        --data-binary "$payload" \
+        2>"$error_file"
+    )"
+    curl_status=$?
+    set -e
+
+    if [[ "$curl_status" -ne 0 ]]; then
+      saw_failure=1
+      append_api_curl_failure "$errors_file" "$url" "$error_file" "$curl_status"
+      continue
+    fi
+
+    if [[ "$status_code" -lt 200 || "$status_code" -ge 300 ]]; then
+      printf 'Issue update failed (%s): %s\n' "$status_code" "$url" >&2
+      cat "$response_file" >&2
+      printf '\n' >&2
+      rm -f "$response_file" "$error_file" "$errors_file"
+      exit 1
+    fi
+
+    if [[ "$saw_failure" == "1" ]]; then
+      printf 'Paperclip API primary URL was unavailable; used fallback %s.\n' "$api_base" >&2
+    fi
+    cat "$response_file"
+    rm -f "$response_file" "$error_file" "$errors_file"
+    return 0
+  done < <(api_base_candidates)
+
+  printf 'Could not reach the Paperclip API using configured or local runtime URLs.\n' >&2
+  if [[ -s "$errors_file" ]]; then
+    cat "$errors_file" >&2
+  fi
+  rm -f "$response_file" "$error_file" "$errors_file"
+  exit 1
+}
+
 issue_id="${PAPERCLIP_TASK_ID:-}"
 status=""
 comment_arg=""
@@ -97,14 +161,9 @@ if [[ "$dry_run" == "1" ]]; then
   exit 0
 fi
 
-if [[ -z "${PAPERCLIP_API_URL:-}" || -z "${PAPERCLIP_API_KEY:-}" || -z "${PAPERCLIP_RUN_ID:-}" ]]; then
-  printf 'Missing PAPERCLIP_API_URL, PAPERCLIP_API_KEY, or PAPERCLIP_RUN_ID.\n' >&2
+if [[ -z "${PAPERCLIP_API_KEY:-}" || -z "${PAPERCLIP_RUN_ID:-}" ]]; then
+  printf 'Missing PAPERCLIP_API_KEY or PAPERCLIP_RUN_ID.\n' >&2
   exit 1
 fi
 
-curl -sS -X PATCH \
-  "$PAPERCLIP_API_URL/api/issues/$issue_id" \
-  -H "Authorization: Bearer $PAPERCLIP_API_KEY" \
-  -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" \
-  -H 'Content-Type: application/json' \
-  --data-binary "$payload"
+request_issue_update "$issue_id" "$payload"
