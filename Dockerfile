@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.20
-FROM node:lts-trixie-slim AS base
+ARG NODE_BASE_IMAGE=node:lts-trixie-slim
+FROM ${NODE_BASE_IMAGE} AS base
 ARG USER_UID=1000
 ARG USER_GID=1000
 RUN apt-get update \
@@ -66,7 +67,8 @@ RUN npm install --global --omit=dev @anthropic-ai/claude-code@latest @openai/cod
   && chown node:node /paperclip
 
 COPY scripts/docker-entrypoint.sh /usr/local/bin/
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
+  && chmod +x /usr/local/bin/docker-entrypoint.sh
 
 ENV NODE_ENV=production \
   HOME=/paperclip \

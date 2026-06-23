@@ -79,6 +79,7 @@ describe("CompanySettingsNav", () => {
     expect(getCompanySettingsTab("/company/settings/instance/environments")).toBe("instance-environments");
     expect(getCompanySettingsTab("/company/settings/instance/access")).toBe("instance-access");
     expect(getCompanySettingsTab("/company/settings/instance/heartbeats")).toBe("instance-heartbeats");
+    expect(getCompanySettingsTab("/company/settings/instance/model-routing")).toBe("instance-model-routing");
     expect(getCompanySettingsTab("/company/settings/instance/experimental")).toBe("instance-experimental");
     expect(getCompanySettingsTab("/PAP/company/settings/instance/plugins/example")).toBe("instance-plugins");
     expect(getCompanySettingsTab("/company/settings/instance/adapters")).toBe("instance-adapters");
@@ -107,6 +108,7 @@ describe("CompanySettingsNav", () => {
           { value: "instance-environments", label: "Instance environments" },
           { value: "instance-access", label: "Instance access" },
           { value: "instance-heartbeats", label: "Instance heartbeats" },
+          { value: "instance-model-routing", label: "Instance model routing" },
           { value: "instance-experimental", label: "Instance experimental" },
           { value: "instance-plugins", label: "Instance plugins" },
           { value: "instance-adapters", label: "Instance adapters" },

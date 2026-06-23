@@ -7,6 +7,51 @@ export const DEFAULT_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS = 24;
 export const MIN_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS = 1;
 export const MAX_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS = 24 * 30;
 
+export type InstanceModelRoutingAdapterType = "opencode_local" | "codex_local";
+export type InstanceModelRoutingReasoningEffort = "high" | "xhigh";
+
+export interface InstanceModelRoutingTierSettings {
+  adapterType: InstanceModelRoutingAdapterType;
+  model: string;
+  fallbackModels: string[];
+  reasoningEffort: InstanceModelRoutingReasoningEffort | null;
+  fastMode: boolean;
+}
+
+export interface InstanceModelRoutingSettings {
+  approvalRequired: boolean;
+  allowPaidOpenRouterModels: boolean;
+  light: InstanceModelRoutingTierSettings;
+  important: InstanceModelRoutingTierSettings;
+  difficult: InstanceModelRoutingTierSettings;
+}
+
+export const DEFAULT_MODEL_ROUTING_SETTINGS: InstanceModelRoutingSettings = {
+  approvalRequired: false,
+  allowPaidOpenRouterModels: false,
+  light: {
+    adapterType: "opencode_local",
+    model: "openrouter/openai/gpt-oss-120b:free",
+    fallbackModels: ["openrouter/openai/gpt-oss-20b:free"],
+    reasoningEffort: null,
+    fastMode: false,
+  },
+  important: {
+    adapterType: "codex_local",
+    model: "gpt-5.5",
+    fallbackModels: [],
+    reasoningEffort: "high",
+    fastMode: false,
+  },
+  difficult: {
+    adapterType: "codex_local",
+    model: "gpt-5.5",
+    fallbackModels: [],
+    reasoningEffort: "xhigh",
+    fastMode: false,
+  },
+};
+
 export interface BackupRetentionPolicy {
   dailyDays: (typeof DAILY_RETENTION_PRESETS)[number];
   weeklyWeeks: (typeof WEEKLY_RETENTION_PRESETS)[number];
@@ -37,6 +82,7 @@ export interface InstanceGeneralSettings {
   keyboardShortcuts: boolean;
   feedbackDataSharingPreference: FeedbackDataSharingPreference;
   backupRetention: BackupRetentionPolicy;
+  modelRouting: InstanceModelRoutingSettings;
   /**
    * Execution policy. Absent/`"any"` = unrestricted; `"kubernetes"` forces the
    * Kubernetes sandbox provider and denies local/ssh execution.

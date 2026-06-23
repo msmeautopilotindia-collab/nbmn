@@ -1,7 +1,31 @@
 import { describe, expect, it } from "vitest";
+import { DEFAULT_MODEL_ROUTING_SETTINGS } from "@paperclipai/shared";
 import { normalizeExperimentalSettings } from "../services/instance-settings.js";
+import { instanceSettingsService } from "../services/instance-settings.js";
 
 describe("instance settings service", () => {
+  it("normalizes general settings with model-routing defaults", async () => {
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => Promise.resolve([{
+            id: "11111111-1111-4111-8111-111111111111",
+            singletonKey: "default",
+            defaultEnvironmentId: null,
+            general: {},
+            experimental: {},
+            createdAt: new Date("2026-06-20T00:00:00.000Z"),
+            updatedAt: new Date("2026-06-20T00:00:00.000Z"),
+          }]),
+        }),
+      }),
+    } as any;
+
+    await expect(instanceSettingsService(db).getGeneral()).resolves.toMatchObject({
+      modelRouting: DEFAULT_MODEL_ROUTING_SETTINGS,
+    });
+  });
+
   it("ignores retired experimental flags without resetting current settings", () => {
     expect(normalizeExperimentalSettings({
       enableEnvironments: true,

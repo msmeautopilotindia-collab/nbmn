@@ -450,6 +450,7 @@ describe("Layout", () => {
     expect(selectorText).toContain("secrets");
     expect(selectorText).toContain("instance general");
     expect(selectorText).toContain("instance environments");
+    expect(selectorText).toContain("instance model routing");
     expect(selectorText).toContain("instance plugins");
 
     await act(async () => {

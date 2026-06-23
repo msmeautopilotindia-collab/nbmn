@@ -25,6 +25,10 @@ export type {
 } from "./feedback.js";
 export type {
   InstanceExecutionMode,
+  InstanceModelRoutingAdapterType,
+  InstanceModelRoutingReasoningEffort,
+  InstanceModelRoutingSettings,
+  InstanceModelRoutingTierSettings,
   InstanceExperimentalSettings,
   InstanceGeneralSettings,
   InstanceSettings,
@@ -37,6 +41,7 @@ export {
   WEEKLY_RETENTION_PRESETS,
   MONTHLY_RETENTION_PRESETS,
   DEFAULT_BACKUP_RETENTION,
+  DEFAULT_MODEL_ROUTING_SETTINGS,
   DEFAULT_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS,
   MIN_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS,
   MAX_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS,

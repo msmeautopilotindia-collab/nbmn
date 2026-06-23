@@ -145,6 +145,43 @@ const createRequestConfirmationToolSchema = z.object({
   payload: requestConfirmationPayloadSchema,
 });
 
+const requestHostAccessToolSchema = z.object({
+  issueId: issueIdSchema,
+  requestKey: z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9._-]+$/),
+  resourceKind: z.enum(["folder", "repository", "secret", "network", "port", "device", "docker", "other"]),
+  resource: z.string().trim().min(1).max(500),
+  requestedScope: z.string().trim().min(1).max(2000),
+  purpose: z.string().trim().min(1).max(2000),
+  riskLevel: z.enum(["low", "medium", "high", "critical"]),
+  risks: z.array(z.string().trim().min(1).max(500)).min(1).max(10),
+  requestedDuration: z.string().trim().min(1).max(120),
+  saferAlternative: z.string().trim().min(1).max(2000),
+  sourceCommentId: z.string().uuid().nullable().optional(),
+  sourceRunId: z.string().uuid().nullable().optional(),
+});
+
+function formatHostAccessDetails(input: z.infer<typeof requestHostAccessToolSchema>): string {
+  const riskItems = input.risks.map((risk) => `- ${risk}`).join("\n");
+  return [
+    `**Resource type:** ${input.resourceKind}`,
+    `**Resource:** ${input.resource}`,
+    `**Requested scope:** ${input.requestedScope}`,
+    `**Duration:** ${input.requestedDuration}`,
+    `**Risk level:** ${input.riskLevel.toUpperCase()}`,
+    "",
+    "**Why it is needed**",
+    input.purpose,
+    "",
+    "**Risks**",
+    riskItems,
+    "",
+    "**Safer alternative**",
+    input.saferAlternative,
+    "",
+    "**Effect of approval:** records authorization and wakes the assignee. It does not automatically mount a host path, expose the Docker socket, inject a secret, or run an administrator command.",
+  ].join("\n");
+}
+
 const createRequestCheckboxConfirmationToolSchema = z.object({
   issueId: issueIdSchema,
   idempotencyKey: z.string().trim().max(255).nullable().optional(),
@@ -527,6 +564,50 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
             ...body,
           },
         }),
+    ),
+    makeTool(
+      "paperclipRequestHostAccess",
+      "Request a board-approved host capability with explicit scope, duration, risks, and a safer alternative",
+      requestHostAccessToolSchema,
+      async (input) => {
+        const {
+          issueId,
+          requestKey,
+          resourceKind,
+          resource,
+          riskLevel,
+          sourceCommentId,
+          sourceRunId,
+        } = input;
+        return client.requestJson("POST", `/issues/${encodeURIComponent(issueId)}/interactions`, {
+          body: {
+            kind: "request_confirmation",
+            idempotencyKey: `host-access:${issueId}:${requestKey}`,
+            sourceCommentId,
+            sourceRunId,
+            title: `Host access request: ${resourceKind}`,
+            summary: `${riskLevel.toUpperCase()} risk request for ${resource}`,
+            continuationPolicy: "wake_assignee",
+            payload: {
+              version: 1,
+              prompt: "Approve this narrowly scoped host-access request?",
+              acceptLabel: "Approve request",
+              rejectLabel: "Deny request",
+              rejectRequiresReason: true,
+              rejectReasonLabel: "Why is this request denied or what safer scope is acceptable?",
+              allowDeclineReason: true,
+              declineReasonPlaceholder: "Explain the denial or name an acceptable alternative.",
+              detailsMarkdown: formatHostAccessDetails(input),
+              supersedeOnUserComment: true,
+              target: {
+                type: "custom",
+                key: `host-access:${requestKey}`,
+                label: resource,
+              },
+            },
+          },
+        });
+      },
     ),
     makeTool(
       "paperclipRequestCheckboxConfirmation",

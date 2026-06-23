@@ -124,6 +124,40 @@ These browser suites are intended for targeted local verification and CI, not th
 
 For normal issue work, start with the smallest targeted check that proves the change. Reserve repo-wide typecheck/build/test runs for PR-ready handoff or changes broad enough that narrow checks do not cover the risk.
 
+### Windows / NTFS verification notes
+
+On Windows, prefer Corepack when `pnpm` is not available on `PATH`:
+
+```powershell
+corepack pnpm --version
+corepack pnpm --filter @paperclipai/server exec tsc --noEmit
+```
+
+Some package scripts include Unix shell snippets. If `@paperclipai/server`
+`pnpm build` fails after TypeScript compilation on `mkdir -p` or `cp -R`, verify
+the same build manually:
+
+```powershell
+corepack pnpm --filter @paperclipai/server exec tsc
+New-Item -ItemType Directory -Force -Path server/dist/onboarding-assets | Out-Null
+Copy-Item -Path server/src/onboarding-assets/* -Destination server/dist/onboarding-assets -Recurse -Force
+```
+
+For the UI production build on NTFS, use Vite through Node:
+
+```powershell
+corepack pnpm --filter @paperclipai/ui exec tsc -b
+Push-Location ui
+node node_modules/vite/bin/vite.js build
+Pop-Location
+```
+
+Embedded PostgreSQL integration tests may skip on Windows if the support probe
+hits `EPERM` while cleaning temporary directories. That is a local temp-folder
+cleanup limitation, not automatically a product failure. Typecheck still covers
+the test code; CI or another host with embedded PostgreSQL support should run
+the actual integration test body.
+
 ## One-Command Local Run
 
 For a first-time local install, you can bootstrap and run in one command:

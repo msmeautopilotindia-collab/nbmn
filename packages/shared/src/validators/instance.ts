@@ -6,6 +6,7 @@ import {
   MONTHLY_RETENTION_PRESETS,
   DEFAULT_BACKUP_RETENTION,
   DEFAULT_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS,
+  DEFAULT_MODEL_ROUTING_SETTINGS,
   MAX_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS,
   MIN_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS,
 } from "../types/instance.js";
@@ -24,6 +25,24 @@ export const backupRetentionPolicySchema = z.object({
   monthlyMonths: presetSchema(MONTHLY_RETENTION_PRESETS, "monthlyMonths").default(DEFAULT_BACKUP_RETENTION.monthlyMonths),
 });
 
+const modelRoutingModelSchema = z.string().trim().min(1).max(200);
+
+export const instanceModelRoutingTierSettingsSchema = z.object({
+  adapterType: z.enum(["opencode_local", "codex_local"]),
+  model: modelRoutingModelSchema,
+  fallbackModels: z.array(modelRoutingModelSchema).max(5).default([]),
+  reasoningEffort: z.enum(["high", "xhigh"]).nullable().default(null),
+  fastMode: z.boolean().default(false),
+}).strict();
+
+export const instanceModelRoutingSettingsSchema = z.object({
+  approvalRequired: z.boolean().default(DEFAULT_MODEL_ROUTING_SETTINGS.approvalRequired),
+  allowPaidOpenRouterModels: z.boolean().default(DEFAULT_MODEL_ROUTING_SETTINGS.allowPaidOpenRouterModels),
+  light: instanceModelRoutingTierSettingsSchema.default(DEFAULT_MODEL_ROUTING_SETTINGS.light),
+  important: instanceModelRoutingTierSettingsSchema.default(DEFAULT_MODEL_ROUTING_SETTINGS.important),
+  difficult: instanceModelRoutingTierSettingsSchema.default(DEFAULT_MODEL_ROUTING_SETTINGS.difficult),
+}).strict();
+
 export const instanceGeneralSettingsSchema = z.object({
   censorUsernameInLogs: z.boolean().default(false),
   keyboardShortcuts: z.boolean().default(false),
@@ -31,6 +50,7 @@ export const instanceGeneralSettingsSchema = z.object({
     DEFAULT_FEEDBACK_DATA_SHARING_PREFERENCE,
   ),
   backupRetention: backupRetentionPolicySchema.default(DEFAULT_BACKUP_RETENTION),
+  modelRouting: instanceModelRoutingSettingsSchema.default(DEFAULT_MODEL_ROUTING_SETTINGS),
   // Execution policy. Absent/"any" = unrestricted; "kubernetes" forces the
   // Kubernetes sandbox provider and denies local/ssh execution (cloud_tenant).
   executionMode: z.enum(["kubernetes", "any"]).optional(),

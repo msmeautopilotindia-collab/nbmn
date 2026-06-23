@@ -442,6 +442,23 @@ export interface IssueExecutionMonitorPolicy {
   recoveryPolicy?: IssueExecutionMonitorRecoveryPolicy | null;
 }
 
+export type IssueModelRoutingTier = "light" | "important" | "difficult";
+export type IssueModelRoutingApprovalMode = "approve_once" | "yolo";
+
+export interface IssueModelRoutingDecision {
+  version: 1;
+  approvalMode: IssueModelRoutingApprovalMode;
+  fingerprint: string;
+  tier: IssueModelRoutingTier;
+  targetAgentId: string;
+  adapterType: "opencode_local" | "codex_local";
+  model: string;
+  reasoningEffort: "high" | "xhigh" | null;
+  interactionId: string | null;
+  rationale: string[];
+  approvedAt: string;
+}
+
 export interface IssueExecutionPolicy {
   mode: IssueExecutionPolicyMode;
   commentRequired: boolean;
@@ -449,6 +466,7 @@ export interface IssueExecutionPolicy {
   monitor?: IssueExecutionMonitorPolicy | null;
   reviewPreset?: LowTrustReviewPresetPolicy;
   authorizationPolicy?: TrustAuthorizationPolicy;
+  modelRouting?: IssueModelRoutingDecision | null;
 }
 
 export interface IssueExecutionMonitorState {

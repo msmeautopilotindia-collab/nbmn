@@ -195,6 +195,20 @@ export const issueExecutionMonitorPolicySchema = z.object({
   recoveryPolicy: z.enum(ISSUE_EXECUTION_MONITOR_RECOVERY_POLICIES).optional().nullable().default(null),
 });
 
+export const issueModelRoutingDecisionSchema = z.object({
+  version: z.literal(1),
+  approvalMode: z.enum(["approve_once", "yolo"]),
+  fingerprint: z.string().trim().min(1).max(128),
+  tier: z.enum(["light", "important", "difficult"]),
+  targetAgentId: z.string().uuid(),
+  adapterType: z.enum(["opencode_local", "codex_local"]),
+  model: z.string().trim().min(1).max(240),
+  reasoningEffort: z.enum(["high", "xhigh"]).nullable(),
+  interactionId: z.string().uuid().nullable(),
+  rationale: z.array(z.string().trim().min(1).max(500)).min(1).max(10),
+  approvedAt: z.string().datetime(),
+}).strict();
+
 export const issueExecutionPolicySchema = z.object({
   mode: z.enum(ISSUE_EXECUTION_POLICY_MODES).optional().default("normal"),
   commentRequired: z.boolean().optional().default(true),
@@ -202,6 +216,7 @@ export const issueExecutionPolicySchema = z.object({
   monitor: issueExecutionMonitorPolicySchema.optional().nullable(),
   reviewPreset: lowTrustReviewPresetPolicySchema.optional(),
   authorizationPolicy: trustAuthorizationPolicySchema.optional(),
+  modelRouting: issueModelRoutingDecisionSchema.optional().nullable(),
 });
 
 export const issueExecutionMonitorStateSchema = z.object({

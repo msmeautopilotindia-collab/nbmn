@@ -16,6 +16,7 @@ Build arguments:
 
 | Arg | Default | Purpose |
 |-----|---------|---------|
+| `NODE_BASE_IMAGE` | `node:lts-trixie-slim` | Base image used for the Paperclip image. The safe profile uses the Docker Hub mirror at `public.ecr.aws/docker/library/node:lts-trixie-slim`. |
 | `USER_UID` | `1000` | UID for the container `node` user (match your host UID to avoid permission issues on bind mounts) |
 | `USER_GID` | `1000` | GID for the container `node` group |
 
@@ -50,7 +51,10 @@ All persisted under your bind mount (`./data/docker-paperclip` in the example ab
 
 ## Docker Compose
 
-### Quickstart (embedded SQLite)
+For the recommended Windows workstation profile that keeps agents off the host
+filesystem, see [Safer Local Docker Profile](./SAFE-DOCKER.md).
+
+### Quickstart (embedded PostgreSQL)
 
 Single container, no external database. Data persists via a bind mount.
 
@@ -77,16 +81,48 @@ If you change host port or use a non-local domain, set `PAPERCLIP_PUBLIC_URL` to
 
 Pass `OPENAI_API_KEY` and/or `ANTHROPIC_API_KEY` to enable local adapter runs.
 
+### Safer Windows workstation profile
+
+For local Windows installs where agents should not see host folders, SSH state,
+home directories, or the Docker socket by default, use the safer profile:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker/safe-paperclip.ps1 setup
+powershell -ExecutionPolicy Bypass -File docker/safe-paperclip.ps1 start
+```
+
+The helper creates `docker/.env` with stable local secrets, prompts for an
+installer-specific `OPENROUTER_API_KEY`, builds `paperclip-safe:local` when
+needed, starts the safe Compose stack, and can run Codex device login inside
+the container. This profile enables model-routing approval before issue-scoped
+model runs. See [Safer Local Docker Profile](./SAFE-DOCKER.md).
+
 ### Full stack (with PostgreSQL)
 
 Paperclip server + PostgreSQL 17. The database is health-checked before the server starts.
 
 ```sh
-BETTER_AUTH_SECRET=$(openssl rand -hex 32) \
-  docker compose -f docker/docker-compose.yml up --build
+cp docker/.env.example docker/.env
 ```
 
-PostgreSQL data persists in a named Docker volume (`pgdata`). Paperclip data persists in `paperclip-data`.
+Generate stable secrets and place them in `docker/.env`:
+
+```sh
+openssl rand -hex 32 # POSTGRES_PASSWORD
+openssl rand -hex 32 # BETTER_AUTH_SECRET
+```
+
+Then start the stack:
+
+```sh
+docker compose --env-file docker/.env -f docker/docker-compose.yml up --build
+```
+
+Compose refuses to start if either secret is empty. PostgreSQL is published on
+`127.0.0.1` only; containers still reach it over the private Compose network.
+PostgreSQL data persists in a named Docker volume (`pgdata`). Paperclip data
+persists in `paperclip-data`. Keep the same `POSTGRES_PASSWORD` for the lifetime
+of an existing `pgdata` volume.
 
 ### Untrusted PR review
 
@@ -185,12 +221,13 @@ The `docker/quadlet/` directory contains unit files to run Paperclip + PostgreSQ
 3. Create a secrets env file (keep out of version control):
 
    ```sh
+   POSTGRES_PASSWORD=$(openssl rand -hex 32)
    cat > ~/.config/containers/systemd/paperclip.env <<EOL
    BETTER_AUTH_SECRET=$(openssl rand -hex 32)
    POSTGRES_USER=paperclip
-   POSTGRES_PASSWORD=paperclip
+   POSTGRES_PASSWORD=$POSTGRES_PASSWORD
    POSTGRES_DB=paperclip
-   DATABASE_URL=postgres://paperclip:paperclip@127.0.0.1:5432/paperclip
+   DATABASE_URL=postgres://paperclip:$POSTGRES_PASSWORD@127.0.0.1:5432/paperclip
    # OPENAI_API_KEY=sk-...
    # ANTHROPIC_API_KEY=sk-...
    EOL

@@ -1,0 +1,70 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: paperclip
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}"
+      POSTGRES_DB: paperclip
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paperclip -d paperclip"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - safe-pgdata:/var/lib/postgresql/data
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  server:
+    image: paperclip-safe:local
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        NODE_BASE_IMAGE: "public.ecr.aws/docker/library/node:lts-trixie-slim"
+    user: "node"
+    init: true
+    read_only: true
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mkdir -p /paperclip/home /paperclip/codex
+        && sed 's/\r$//' /usr/local/bin/docker-entrypoint.sh > /tmp/docker-entrypoint.sh
+        && exec /bin/sh /tmp/docker-entrypoint.sh node --import ./server/node_modules/tsx/dist/loader.mjs server/dist/index.js
+    ports:
+      - "127.0.0.1:${PAPERCLIP_PORT:-3100}:3100"
+    environment:
+      DATABASE_URL: "postgres://paperclip:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/paperclip"
+      PORT: "3100"
+      SERVE_UI: "true"
+      PAPERCLIP_HOME: "/paperclip"
+      PAPERCLIP_DEPLOYMENT_MODE: "authenticated"
+      PAPERCLIP_DEPLOYMENT_EXPOSURE: "private"
+      PAPERCLIP_PUBLIC_URL: "${PAPERCLIP_PUBLIC_URL:-http://localhost:3100}"
+      HOME: "/paperclip/home"
+      CODEX_HOME: "/paperclip/codex"
+      BETTER_AUTH_SECRET: "${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET must be set}"
+      PAPERCLIP_TELEMETRY_DISABLED: "1"
+      PAPERCLIP_MODEL_ROUTING_APPROVAL_REQUIRED: "1"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      PAPERCLIP_OPENCODE_CHEAP_MODEL: "openrouter/openai/gpt-oss-20b:free"
+      PAPERCLIP_OPENCODE_SMALL_MODEL: "openrouter/openai/gpt-oss-20b:free"
+    volumes:
+      - safe-paperclip-data:/paperclip
+    tmpfs:
+      - /tmp:mode=1777,size=1g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  safe-pgdata:
+  safe-paperclip-data:

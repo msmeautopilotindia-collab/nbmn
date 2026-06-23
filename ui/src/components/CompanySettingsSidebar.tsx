@@ -9,6 +9,7 @@ import {
   MailPlus,
   MonitorCog,
   Puzzle,
+  Route,
   Settings,
   Shield,
   SlidersHorizontal,
@@ -166,6 +167,12 @@ export function CompanySettingsSidebar() {
             to={`${INSTANCE_SETTINGS_PATH_PREFIX}/heartbeats`}
             label="Heartbeats"
             icon={Clock3}
+            end
+          />
+          <SidebarNavItem
+            to={`${INSTANCE_SETTINGS_PATH_PREFIX}/model-routing`}
+            label="Model routing"
+            icon={Route}
             end
           />
           <SidebarNavItem

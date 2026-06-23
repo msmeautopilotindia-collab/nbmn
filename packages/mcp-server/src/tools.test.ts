@@ -292,6 +292,44 @@ describe("paperclip MCP tools", () => {
     });
   });
 
+  it("creates structured host-access approval requests", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      mockJsonResponse({ id: "interaction-host", kind: "request_confirmation" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const tool = getTool("paperclipRequestHostAccess");
+    await tool.execute({
+      issueId: "PAP-1135",
+      requestKey: "customer-repo-read",
+      resourceKind: "folder",
+      resource: "C:/work/customer-repo",
+      requestedScope: "Read-only access to this folder only",
+      purpose: "Inspect the repository to answer the assigned issue.",
+      riskLevel: "high",
+      risks: ["Repository contents may include confidential source code.", "A writable mount could alter host files."],
+      requestedDuration: "One run, maximum 30 minutes",
+      saferAlternative: "Clone a redacted copy into the Docker named volume.",
+    });
+
+    const [, request] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(String(request.body));
+    expect(body).toMatchObject({
+      kind: "request_confirmation",
+      idempotencyKey: "host-access:PAP-1135:customer-repo-read",
+      continuationPolicy: "wake_assignee",
+      payload: {
+        version: 1,
+        acceptLabel: "Approve request",
+        rejectLabel: "Deny request",
+        rejectRequiresReason: true,
+        target: { type: "custom", key: "host-access:customer-repo-read" },
+      },
+    });
+    expect(body.payload.detailsMarkdown).toContain("**Risk level:** HIGH");
+    expect(body.payload.detailsMarkdown).toContain("does not automatically mount a host path");
+  });
+
   it("creates request_checkbox_confirmation interactions with checkbox payloads", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       mockJsonResponse({ id: "interaction-1", kind: "request_checkbox_confirmation" }),

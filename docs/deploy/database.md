@@ -29,20 +29,24 @@ The Docker quickstart also uses embedded PostgreSQL by default.
 For a full PostgreSQL server locally:
 
 ```sh
-docker compose up -d
+cp docker/.env.example docker/.env
+# Fill POSTGRES_PASSWORD and BETTER_AUTH_SECRET with stable values from:
+# openssl rand -hex 32
+docker compose --env-file docker/.env -f docker/docker-compose.yml up -d db
 ```
 
 This starts PostgreSQL 17 on `localhost:5432`. Set the connection string:
 
 ```sh
 cp .env.example .env
-# DATABASE_URL=postgres://paperclip:paperclip@localhost:5432/paperclip
+# Replace the password with the POSTGRES_PASSWORD stored in docker/.env:
+# DATABASE_URL=postgres://paperclip:YOUR_POSTGRES_PASSWORD@localhost:5432/paperclip
 ```
 
 Push the schema:
 
 ```sh
-DATABASE_URL=postgres://paperclip:paperclip@localhost:5432/paperclip \
+DATABASE_URL=postgres://paperclip:YOUR_POSTGRES_PASSWORD@localhost:5432/paperclip \
   npx drizzle-kit push
 ```
 

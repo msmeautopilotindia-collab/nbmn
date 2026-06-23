@@ -672,6 +672,69 @@ POST /api/companies/{companyId}/approvals
 
 Use `request_confirmation` interactions for issue-scoped yes/no decisions that should render as cards in the issue thread. Do not ask the board/user to type yes or no in markdown when the decision controls follow-up work.
 
+### Host-access approval helper
+
+MCP tool: `paperclipRequestHostAccess`
+
+Use this helper when sandboxed work needs an operator-controlled host resource.
+It creates a `request_confirmation` interaction with `wake_assignee`, mandatory
+denial reasoning, a deterministic `host-access:{issueId}:{requestKey}`
+idempotency key, and a custom target bound to the request key.
+
+```json
+{
+  "issueId": "PAP-123",
+  "requestKey": "customer-repo-read",
+  "resourceKind": "folder",
+  "resource": "C:/work/customer-repo",
+  "requestedScope": "Read-only access to this folder only",
+  "purpose": "Inspect the repository for the assigned issue",
+  "riskLevel": "high",
+  "risks": [
+    "The repository may contain confidential code",
+    "Writable access could alter host files"
+  ],
+  "requestedDuration": "One run, maximum 30 minutes",
+  "saferAlternative": "Clone a redacted copy into the Docker named volume"
+}
+```
+
+`resourceKind` is one of `folder`, `repository`, `secret`, `network`, `port`,
+`device`, `docker`, or `other`. Approval is an auditable authorization decision;
+it does not perform the host configuration change. Never interpret acceptance
+as permission to access anything outside the exact requested scope.
+
+### Model-routing approval state
+
+When instance model-routing approval is enabled, heartbeat may create an
+`ask_user_questions` interaction before invoking a model. The result is stored
+on the issue execution policy after approval:
+
+```json
+{
+  "executionPolicy": {
+    "modelRouting": {
+      "version": 1,
+      "approvalMode": "approve_once",
+      "fingerprint": "sha256-route-fingerprint",
+      "tier": "light",
+      "targetAgentId": "agent-id",
+      "adapterType": "opencode_local",
+      "model": "openrouter/openai/gpt-oss-120b:free",
+      "reasoningEffort": null,
+      "interactionId": "interaction-id",
+      "rationale": ["The task appears documentation-focused."],
+      "approvedAt": "2026-06-23T00:00:00.000Z"
+    }
+  }
+}
+```
+
+The approval card uses question id `model_route_decision` and options
+`approve_once`, `yolo`, and `reject`. A gate run reports
+`resultJson.modelRoutingGate.modelInvoked=false`; the route is applied only
+after approval and may hand the issue to the configured target agent.
+
 Use formal approvals for governed actions. Use `request_confirmation` for decisions such as:
 
 - accepting a plan

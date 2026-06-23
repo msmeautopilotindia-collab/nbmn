@@ -307,6 +307,22 @@ This starts the API server at `http://localhost:3100`. An embedded PostgreSQL da
 
 > **Requirements:** Node.js 20+, pnpm 9.15+
 
+### Safer Windows Docker Profile
+
+On a personal Windows workstation, use the safer Docker profile when you want
+Paperclip and locally launched agent processes to stay inside Docker Desktop's
+Linux environment instead of running directly on the host:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker/safe-paperclip.ps1 setup
+powershell -ExecutionPolicy Bypass -File docker/safe-paperclip.ps1 start
+```
+
+This profile keeps host folders, SSH state, home directories, and the Docker
+socket out of the container by default. It also enables model-routing approval
+before issue-scoped model runs. See
+[doc/SAFE-DOCKER.md](https://github.com/paperclipai/paperclip/blob/master/doc/SAFE-DOCKER.md).
+
 <br/>
 
 ## FAQ

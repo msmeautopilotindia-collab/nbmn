@@ -104,6 +104,14 @@ import {
   sanitizeRuntimeServiceBaseEnv,
 } from "./workspace-runtime.js";
 import { issueService } from "./issues.js";
+import { issueThreadInteractionService } from "./issue-thread-interactions.js";
+import {
+  buildModelRoutingApprovalInteraction,
+  readModelRoutingAnswer,
+  resolveModelRouteProposal,
+  validateModelRoutingSettings,
+  type ModelRouteProposal,
+} from "./model-routing.js";
 import {
   buildIssueMonitorClearedPatch,
   buildIssueMonitorTriggeredPatch,
@@ -3378,6 +3386,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
   const secretsSvc = secretService(db);
   const companySkills = companySkillService(db);
   const issuesSvc = issueService(db);
+  const issueInteractionsSvc = issueThreadInteractionService(db);
   const treeControlSvc = issueTreeControlService(db);
   const executionWorkspacesSvc = executionWorkspaceService(db);
   const environmentsSvc = environmentService(db);
@@ -3544,6 +3553,345 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       .from(issues)
       .where(and(eq(issues.id, issueId), eq(issues.companyId, companyId)))
       .then((rows) => rows[0] ?? null);
+  }
+
+  function modelRoutingApprovalRequired(settingsApprovalRequired: boolean) {
+    const value = process.env.PAPERCLIP_MODEL_ROUTING_APPROVAL_REQUIRED?.trim().toLowerCase();
+    return settingsApprovalRequired || value === "1" || value === "true" || value === "yes" || value === "on";
+  }
+
+  function modelRouteRuntimeGuardrails(proposal: ModelRouteProposal) {
+    const errors: string[] = [];
+    if (proposal.model.trim().toLowerCase().startsWith("openrouter/") && !process.env.OPENROUTER_API_KEY?.trim()) {
+      errors.push("OPENROUTER_API_KEY is not configured, so the free OpenRouter lane cannot run.");
+    }
+    return errors;
+  }
+
+  async function listModelRoutingCandidates(companyId: string) {
+    return db
+      .select({
+        id: agents.id,
+        name: agents.name,
+        status: agents.status,
+        adapterType: agents.adapterType,
+        adapterConfig: agents.adapterConfig,
+      })
+      .from(agents)
+      .where(eq(agents.companyId, companyId));
+  }
+
+  function buildApprovedRouteAdapterConfig(input: {
+    proposal: ModelRouteProposal;
+    existingOverrides: unknown;
+    switchingAgents: boolean;
+  }) {
+    const existing = parseObject(input.existingOverrides);
+    const existingAdapterConfig = input.switchingAgents ? {} : parseObject(existing.adapterConfig);
+    const adapterConfig = { ...existingAdapterConfig };
+    delete adapterConfig.reasoningEffort;
+    delete adapterConfig.modelReasoningEffort;
+    delete adapterConfig.fastMode;
+    adapterConfig.model = input.proposal.model;
+    if (input.proposal.adapterType === "codex_local") {
+      adapterConfig.modelReasoningEffort = input.proposal.reasoningEffort;
+      adapterConfig.fastMode = false;
+    }
+    return {
+      ...existing,
+      adapterConfig,
+    };
+  }
+
+  async function persistApprovedModelRoute(input: {
+    run: typeof heartbeatRuns.$inferSelect;
+    agent: typeof agents.$inferSelect;
+    issue: NonNullable<Awaited<ReturnType<typeof getIssueExecutionContext>>>;
+    proposal: ModelRouteProposal;
+    approvalMode: "approve_once" | "yolo";
+    interactionId: string | null;
+  }) {
+    const existingPolicy = normalizeIssueExecutionPolicy(input.issue.executionPolicy) ?? {
+      mode: "normal" as const,
+      commentRequired: true,
+      stages: [],
+    };
+    const switchingAgents = input.issue.assigneeAgentId !== input.proposal.targetAgentId;
+    const executionPolicy = {
+      ...existingPolicy,
+      modelRouting: {
+        version: 1 as const,
+        approvalMode: input.approvalMode,
+        fingerprint: input.proposal.fingerprint,
+        tier: input.proposal.tier,
+        targetAgentId: input.proposal.targetAgentId,
+        adapterType: input.proposal.adapterType,
+        model: input.proposal.model,
+        reasoningEffort: input.proposal.reasoningEffort,
+        interactionId: input.interactionId,
+        rationale: input.proposal.rationale,
+        approvedAt: new Date().toISOString(),
+      },
+    };
+    const updated = await issuesSvc.update(input.issue.id, {
+      assigneeAgentId: input.proposal.targetAgentId,
+      assigneeUserId: null,
+      assigneeAdapterOverrides: buildApprovedRouteAdapterConfig({
+        proposal: input.proposal,
+        existingOverrides: input.issue.assigneeAdapterOverrides,
+        switchingAgents,
+      }),
+      executionPolicy,
+      actorAgentId: input.agent.id,
+    });
+    if (!updated) throw new Error(`Failed to persist approved model route for issue ${input.issue.id}`);
+
+    await logActivity(db, {
+      companyId: input.agent.companyId,
+      actorType: "agent",
+      actorId: input.agent.id,
+      agentId: input.agent.id,
+      runId: input.run.id,
+      action: "issue.model_route_applied",
+      entityType: "issue",
+      entityId: input.issue.id,
+      details: {
+        approvalMode: input.approvalMode,
+        tier: input.proposal.tier,
+        targetAgentId: input.proposal.targetAgentId,
+        adapterType: input.proposal.adapterType,
+        model: input.proposal.model,
+        reasoningEffort: input.proposal.reasoningEffort,
+        fastMode: false,
+        rationale: input.proposal.rationale,
+        interactionId: input.interactionId,
+      },
+    });
+    return updated;
+  }
+
+  async function finishModelRoutingGateRun(input: {
+    run: typeof heartbeatRuns.$inferSelect;
+    agent: typeof agents.$inferSelect;
+    state: "awaiting_approval" | "rejected" | "rerouted" | "unavailable";
+    details: Record<string, unknown>;
+  }) {
+    const finalized = await setRunStatusIfRunning(input.run.id, "succeeded", {
+      finishedAt: new Date(),
+      resultJson: {
+        modelRoutingGate: {
+          state: input.state,
+          modelInvoked: false,
+          ...input.details,
+        },
+      },
+    });
+    await setWakeupStatus(input.run.wakeupRequestId, "completed", { finishedAt: new Date() });
+    if (finalized.updated && finalized.run) {
+      await appendRunEvent(finalized.run, 1, {
+        eventType: "lifecycle",
+        stream: "system",
+        level: input.state === "unavailable" ? "warn" : "info",
+        message: input.state === "awaiting_approval"
+          ? "Waiting for board approval before selecting a model route."
+          : input.state === "rerouted"
+            ? "Applied the approved model route and handed the task to the selected agent."
+            : input.state === "rejected"
+              ? "The board rejected the proposed model route; no model was invoked."
+              : "No eligible configured agent was available for the required model route.",
+        payload: input.details,
+      }).catch(() => undefined);
+      await releaseIssueExecutionAndPromote(finalized.run, { suppressImmediateRecovery: true });
+    }
+    await finalizeAgentStatus(input.agent.id, "succeeded", null);
+  }
+
+  async function enforceModelRoutingApproval(input: {
+    run: typeof heartbeatRuns.$inferSelect;
+    agent: typeof agents.$inferSelect;
+    issue: NonNullable<Awaited<ReturnType<typeof getIssueExecutionContext>>>;
+  }): Promise<{ continueExecution: boolean; issue: Awaited<ReturnType<typeof getIssueExecutionContext>> }> {
+    const modelRoutingSettings = (await instanceSettings.getGeneral()).modelRouting;
+    if (!modelRoutingApprovalRequired(modelRoutingSettings.approvalRequired)) return { continueExecution: true, issue: input.issue };
+    if (input.issue.status === "done" || input.issue.status === "cancelled") {
+      return { continueExecution: true, issue: input.issue };
+    }
+
+    const settingsErrors = validateModelRoutingSettings(modelRoutingSettings);
+    if (settingsErrors.length > 0) {
+      await finishModelRoutingGateRun({
+        run: input.run,
+        agent: input.agent,
+        state: "unavailable",
+        details: {
+          issueId: input.issue.id,
+          errors: settingsErrors,
+        },
+      });
+      return { continueExecution: false, issue: input.issue };
+    }
+
+    const candidates = await listModelRoutingCandidates(input.agent.companyId);
+    const proposal = resolveModelRouteProposal({
+      issueId: input.issue.id,
+      title: input.issue.title,
+      description: input.issue.description,
+      priority: input.issue.priority,
+      workMode: input.issue.workMode,
+      currentAgentId: input.agent.id,
+      candidates,
+      settings: modelRoutingSettings,
+    });
+    if (!proposal) {
+      const configuredModels = [
+        modelRoutingSettings.light.model,
+        ...modelRoutingSettings.light.fallbackModels,
+        modelRoutingSettings.important.model,
+        ...modelRoutingSettings.important.fallbackModels,
+        modelRoutingSettings.difficult.model,
+        ...modelRoutingSettings.difficult.fallbackModels,
+      ];
+      await finishModelRoutingGateRun({
+        run: input.run,
+        agent: input.agent,
+        state: "unavailable",
+        details: {
+          issueId: input.issue.id,
+          requiredAgents: configuredModels.map((model) => `${model}`),
+        },
+      });
+      return { continueExecution: false, issue: input.issue };
+    }
+    const runtimeErrors = modelRouteRuntimeGuardrails(proposal);
+    if (runtimeErrors.length > 0) {
+      await finishModelRoutingGateRun({
+        run: input.run,
+        agent: input.agent,
+        state: "unavailable",
+        details: {
+          issueId: input.issue.id,
+          errors: runtimeErrors,
+          proposal,
+        },
+      });
+      return { continueExecution: false, issue: input.issue };
+    }
+
+    const policy = normalizeIssueExecutionPolicy(input.issue.executionPolicy);
+    const previousDecision = policy?.modelRouting ?? null;
+    if (previousDecision?.fingerprint === proposal.fingerprint) {
+      if (input.agent.id === proposal.targetAgentId) return { continueExecution: true, issue: input.issue };
+      await enqueueWakeup(proposal.targetAgentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: "model_routing_approved",
+        idempotencyKey: `model-routing-handoff:${input.issue.id}:${proposal.fingerprint}`,
+        requestedByActorType: "agent",
+        requestedByActorId: input.agent.id,
+        payload: { issueId: input.issue.id, modelRoutingFingerprint: proposal.fingerprint },
+        contextSnapshot: {
+          issueId: input.issue.id,
+          taskId: input.issue.id,
+          wakeReason: "model_routing_approved",
+          modelRoutingFingerprint: proposal.fingerprint,
+        },
+      });
+      await finishModelRoutingGateRun({
+        run: input.run,
+        agent: input.agent,
+        state: "rerouted",
+        details: { issueId: input.issue.id, targetAgentId: proposal.targetAgentId, fingerprint: proposal.fingerprint },
+      });
+      return { continueExecution: false, issue: input.issue };
+    }
+
+    if (previousDecision?.approvalMode === "yolo") {
+      const updated = await persistApprovedModelRoute({
+        run: input.run,
+        agent: input.agent,
+        issue: input.issue,
+        proposal,
+        approvalMode: "yolo",
+        interactionId: previousDecision.interactionId,
+      });
+      if (proposal.targetAgentId === input.agent.id) {
+        return { continueExecution: true, issue: await getIssueExecutionContext(input.agent.companyId, updated.id) };
+      }
+      await enqueueWakeup(proposal.targetAgentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: "model_routing_yolo",
+        idempotencyKey: `model-routing-yolo:${input.issue.id}:${proposal.fingerprint}`,
+        requestedByActorType: "agent",
+        requestedByActorId: input.agent.id,
+        payload: { issueId: input.issue.id, modelRoutingFingerprint: proposal.fingerprint },
+        contextSnapshot: { issueId: input.issue.id, taskId: input.issue.id, wakeReason: "model_routing_yolo" },
+      });
+      await finishModelRoutingGateRun({
+        run: input.run,
+        agent: input.agent,
+        state: "rerouted",
+        details: { issueId: input.issue.id, targetAgentId: proposal.targetAgentId, yolo: true },
+      });
+      return { continueExecution: false, issue: input.issue };
+    }
+
+    const interactionInput = buildModelRoutingApprovalInteraction(proposal, input.issue.id);
+    const existing = (await issueInteractionsSvc.listForIssue(input.issue.id))
+      .find((interaction) => interaction.idempotencyKey === interactionInput.idempotencyKey);
+    const interaction = existing ?? await issueInteractionsSvc.create(
+      { id: input.issue.id, companyId: input.agent.companyId },
+      { ...interactionInput, sourceRunId: input.run.id },
+      { agentId: input.agent.id },
+    );
+    const answer = readModelRoutingAnswer(interaction.result);
+    if (interaction.status === "pending") {
+      await finishModelRoutingGateRun({
+        run: input.run,
+        agent: input.agent,
+        state: "awaiting_approval",
+        details: { issueId: input.issue.id, interactionId: interaction.id, proposal },
+      });
+      return { continueExecution: false, issue: input.issue };
+    }
+    if (!answer || answer === "reject") {
+      await finishModelRoutingGateRun({
+        run: input.run,
+        agent: input.agent,
+        state: "rejected",
+        details: { issueId: input.issue.id, interactionId: interaction.id, proposal },
+      });
+      return { continueExecution: false, issue: input.issue };
+    }
+
+    const updated = await persistApprovedModelRoute({
+      run: input.run,
+      agent: input.agent,
+      issue: input.issue,
+      proposal,
+      approvalMode: answer,
+      interactionId: interaction.id,
+    });
+    if (proposal.targetAgentId === input.agent.id) {
+      return { continueExecution: true, issue: await getIssueExecutionContext(input.agent.companyId, updated.id) };
+    }
+    await enqueueWakeup(proposal.targetAgentId, {
+      source: "automation",
+      triggerDetail: "system",
+      reason: "model_routing_approved",
+      idempotencyKey: `model-routing-handoff:${input.issue.id}:${proposal.fingerprint}`,
+      requestedByActorType: "agent",
+      requestedByActorId: input.agent.id,
+      payload: { issueId: input.issue.id, modelRoutingFingerprint: proposal.fingerprint },
+      contextSnapshot: { issueId: input.issue.id, taskId: input.issue.id, wakeReason: "model_routing_approved" },
+    });
+    await finishModelRoutingGateRun({
+      run: input.run,
+      agent: input.agent,
+      state: "rerouted",
+      details: { issueId: input.issue.id, targetAgentId: proposal.targetAgentId, interactionId: interaction.id },
+    });
+    return { continueExecution: false, issue: input.issue };
   }
 
   async function getRoutineEnvForExecutionIssue(
@@ -8295,6 +8643,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const sessionCodec = getAdapterSessionCodec(agent.adapterType);
     const issueId = readNonEmptyString(context.issueId);
     let issueContext = issueId ? await getIssueExecutionContext(agent.companyId, issueId) : null;
+    if (issueContext) {
+      const routingGate = await enforceModelRoutingApproval({ run, agent, issue: issueContext });
+      if (!routingGate.continueExecution) return;
+      issueContext = routingGate.issue;
+    }
     const issueDependencyReadiness = issueId
       ? await issuesSvc.listDependencyReadiness(agent.companyId, [issueId]).then((rows) => rows.get(issueId) ?? null)
       : null;

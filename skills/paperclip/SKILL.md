@@ -217,6 +217,31 @@ Key shared semantics:
 - **Idempotency.** Use a deterministic `idempotencyKey` such as `confirmation:${issueId}:plan:${revisionId}` or `checkbox:${issueId}:${decisionKey}:${revisionId}` so retries do not stack duplicate cards.
 - **Source issue posture.** After creating a pending interaction, move the source issue to `in_review` with a comment that names what the board must decide. The pending interaction is the explicit waiting path.
 
+### Host-access requests
+
+When containerized work is blocked on a host folder, repository, secret,
+network destination, port, device, Docker capability, or similar boundary, call
+`paperclipRequestHostAccess`. Include the exact resource, narrow scope, duration,
+risk level, concrete risks, and a safer alternative. Do not ask for blanket host
+access and do not use a free-form comment as approval.
+
+The helper creates a board-only `request_confirmation` card and wakes the
+assignee after approval or denial. Approval records authorization only. It does
+not mount host paths, expose the Docker socket, inject secrets, or permit the
+agent to run privileged host commands. After approval, wait for the operator to
+apply the explicitly approved configuration and report that it is ready.
+
+### Model-routing approval
+
+When `PAPERCLIP_MODEL_ROUTING_APPROVAL_REQUIRED=1` or instance model-routing
+approval is enabled, issue-scoped heartbeat runs may stop before invoking an AI
+model and create an `ask_user_questions` card for the board. Treat that as a
+real approval gate. Do not work around it by launching another model manually.
+
+The board can approve once, reject, or choose YOLO for that issue. YOLO applies
+only to later model-route changes for the same issue; it does not bypass
+sandbox, host-access, secret, budget, or spending approvals.
+
 Create a `request_checkbox_confirmation` (board selects any subset, then confirms):
 
 ```json

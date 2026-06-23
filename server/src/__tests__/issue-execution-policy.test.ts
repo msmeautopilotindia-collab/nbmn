@@ -95,6 +95,31 @@ describe("normalizeIssueExecutionPolicy", () => {
     expect(result!.mode).toBe("normal");
   });
 
+  it("preserves an issue-scoped model-routing decision without workflow stages", () => {
+    const result = normalizeIssueExecutionPolicy({
+      modelRouting: {
+        version: 1,
+        approvalMode: "yolo",
+        fingerprint: "abc123",
+        tier: "difficult",
+        targetAgentId: coderAgentId,
+        adapterType: "codex_local",
+        model: "gpt-5.5",
+        reasoningEffort: "xhigh",
+        interactionId: null,
+        rationale: ["Security-sensitive work was detected."],
+        approvedAt: "2026-06-22T12:00:00.000Z",
+      },
+    });
+
+    expect(result?.modelRouting).toMatchObject({
+      approvalMode: "yolo",
+      tier: "difficult",
+      model: "gpt-5.5",
+      reasoningEffort: "xhigh",
+    });
+  });
+
   it("rejects approvalsNeeded values above 1", () => {
     expect(() =>
       normalizeIssueExecutionPolicy({

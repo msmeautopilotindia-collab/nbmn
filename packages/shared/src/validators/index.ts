@@ -1,6 +1,8 @@
 export {
   instanceSettingsSchema,
   instanceGeneralSettingsSchema,
+  instanceModelRoutingSettingsSchema,
+  instanceModelRoutingTierSettingsSchema,
   patchInstanceGeneralSettingsSchema,
   type InstanceGeneralSettings,
   type PatchInstanceGeneralSettings,
