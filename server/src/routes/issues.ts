@@ -2044,6 +2044,7 @@ export function issueRoutes(
       assigneeAgentId: string | null;
       assigneeUserId: string | null;
     },
+    options: { requestedStatus?: string | null } = {},
   ) {
     if (req.actor.type !== "agent") return true;
     const actorAgentId = req.actor.agentId;
@@ -2082,11 +2083,25 @@ export function issueRoutes(
     if (issue.assigneeAgentId === null) {
       return true;
     }
+    const requiresActiveCheckoutOwnership =
+      issue.status === "in_progress" || options.requestedStatus === "in_progress";
     if (issue.assigneeAgentId !== actorAgentId) {
+      if (boundaryDecision.reason === "allow_company_ceo") {
+        if (!requiresActiveCheckoutOwnership) return true;
+        res.status(409).json({
+          error: "Issue is checked out by another agent",
+          details: {
+            issueId: issue.id,
+            assigneeAgentId: issue.assigneeAgentId,
+            actorAgentId,
+          },
+        });
+        return false;
+      }
       if (await hasActiveCheckoutManagementOverride(actorAgentId, issue.companyId, issue.assigneeAgentId)) {
         return true;
       }
-      if (issue.status === "in_progress") {
+      if (requiresActiveCheckoutOwnership) {
         res.status(409).json({
           error: "Issue is checked out by another agent",
           details: {
@@ -2109,7 +2124,7 @@ export function issueRoutes(
       }
       return false;
     }
-    if (issue.status !== "in_progress") {
+    if (!requiresActiveCheckoutOwnership) {
       return true;
     }
     const runId = requireAgentRunId(req, res);
@@ -5714,7 +5729,9 @@ export function issueRoutes(
     }
     assertCompanyAccess(req, existing.companyId);
     assertNoAgentHostWorkspaceCommandMutation(req, collectIssueWorkspaceCommandPaths(req.body));
-    if (!(await assertAgentIssueMutationAllowed(req, res, existing))) return;
+    if (!(await assertAgentIssueMutationAllowed(req, res, existing, {
+      requestedStatus: typeof req.body.status === "string" ? req.body.status : null,
+    }))) return;
     if (!(await assertCheapRecoveryIssueAssigneeProfileAllowed(req, res, existing, req.body))) return;
 
     const actor = getActorInfo(req);
