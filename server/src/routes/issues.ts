@@ -669,6 +669,23 @@ function actorMatchesExecutionParticipant(
   return participant.type === "agent" ? participant.agentId === actor.actorId : participant.userId === actor.actorId;
 }
 
+function isExecutionStageChangesRequestedReturn(input: {
+  requestedStatus?: string | null;
+  executionPolicy?: unknown;
+  executionState?: unknown;
+  actor: { actorType: "user" | "agent"; actorId: string };
+}) {
+  if (input.requestedStatus !== "in_progress") return false;
+  const state = parseIssueExecutionState(input.executionState);
+  if (!state || state.status !== "pending") return false;
+  if (state.currentStageType !== "review" && state.currentStageType !== "approval") return false;
+  if (actorMatchesExecutionParticipant(input.actor, state.currentParticipant)) return true;
+
+  const policy = normalizeIssueExecutionPolicy(input.executionPolicy ?? null);
+  const stage = policy?.stages.find((candidate) => candidate.id === state.currentStageId);
+  return stage?.participants.some((participant) => actorMatchesExecutionParticipant(input.actor, participant)) ?? false;
+}
+
 // Negation/rejection markers that invalidate an otherwise approval-looking heading.
 // Match common phrasings ("NOT APPROVED", "Do not approve", "Not approving", "Changes requested",
 // "Rejected", "Denied", "Blocked") so a reviewer comment intending to reject cannot auto-complete
@@ -2043,7 +2060,10 @@ export function issueRoutes(
       status: string;
       assigneeAgentId: string | null;
       assigneeUserId: string | null;
+      executionPolicy?: unknown;
+      executionState?: unknown;
     },
+    options: { requestedStatus?: string | null } = {},
   ) {
     if (req.actor.type !== "agent") return true;
     const actorAgentId = req.actor.agentId;
@@ -2082,11 +2102,34 @@ export function issueRoutes(
     if (issue.assigneeAgentId === null) {
       return true;
     }
+    const requiresActiveCheckoutOwnership =
+      issue.status === "in_progress" || options.requestedStatus === "in_progress";
+    const isWorkflowChangesRequestedReturn = isExecutionStageChangesRequestedReturn({
+      requestedStatus: options.requestedStatus,
+      executionPolicy: issue.executionPolicy,
+      executionState: issue.executionState,
+      actor: { actorType: "agent", actorId: actorAgentId },
+    });
     if (issue.assigneeAgentId !== actorAgentId) {
+      if (boundaryDecision.reason === "allow_company_ceo") {
+        if (!requiresActiveCheckoutOwnership || isWorkflowChangesRequestedReturn) return true;
+        res.status(409).json({
+          error: "Issue is checked out by another agent",
+          details: {
+            issueId: issue.id,
+            assigneeAgentId: issue.assigneeAgentId,
+            actorAgentId,
+          },
+        });
+        return false;
+      }
       if (await hasActiveCheckoutManagementOverride(actorAgentId, issue.companyId, issue.assigneeAgentId)) {
         return true;
       }
-      if (issue.status === "in_progress") {
+      if (isWorkflowChangesRequestedReturn) {
+        return true;
+      }
+      if (requiresActiveCheckoutOwnership) {
         res.status(409).json({
           error: "Issue is checked out by another agent",
           details: {
@@ -2109,7 +2152,10 @@ export function issueRoutes(
       }
       return false;
     }
-    if (issue.status !== "in_progress") {
+    if (!requiresActiveCheckoutOwnership) {
+      return true;
+    }
+    if (isWorkflowChangesRequestedReturn) {
       return true;
     }
     const runId = requireAgentRunId(req, res);
@@ -5714,7 +5760,9 @@ export function issueRoutes(
     }
     assertCompanyAccess(req, existing.companyId);
     assertNoAgentHostWorkspaceCommandMutation(req, collectIssueWorkspaceCommandPaths(req.body));
-    if (!(await assertAgentIssueMutationAllowed(req, res, existing))) return;
+    if (!(await assertAgentIssueMutationAllowed(req, res, existing, {
+      requestedStatus: typeof req.body.status === "string" ? req.body.status : null,
+    }))) return;
     if (!(await assertCheapRecoveryIssueAssigneeProfileAllowed(req, res, existing, req.body))) return;
 
     const actor = getActorInfo(req);
